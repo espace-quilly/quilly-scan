@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QUILLY V2 - SCAN TEST</title>
+<title>QUILLY V2 — SCAN TEST</title>
 <style>
 * { box-sizing: border-box; }
 body {
@@ -60,6 +60,7 @@ video {
 #result {
   font-size: 22px;
   font-weight: bold;
+  white-space: pre-wrap;
 }
 .success {
   background: #dcfce7 !important;
@@ -69,13 +70,14 @@ video {
   background: #fee2e2 !important;
   color: #991b1b;
 }
+[hidden] { display: none !important; }
 </style>
 </head>
 <body>
 
 <header>
   <h1>QUILLY V2 — SCAN</h1>
-  Lecteur caméra indépendant — TEST
+  <span id="subtitle">Lecteur caméra indépendant — TEST</span>
 </header>
 
 <main>
@@ -84,6 +86,7 @@ video {
   <button id="piece">Scanner une pièce</button>
   <video id="video" autoplay playsinline muted></video>
   <button id="stop" class="stop">Arrêter la caméra</button>
+  <button id="back" class="stop" hidden>Retour à QUILLY V2</button>
   <p id="status">Sélectionner un mode de lecture.</p>
 </section>
 
@@ -93,9 +96,8 @@ video {
   <p id="format"></p>
 </section>
 
-<section>
-  Test indépendant : aucune donnée de stock
-  ou de machine n'est modifiée.
+<section id="info">
+  Environnement TEST — Aucun mouvement de stock automatique.
 </section>
 </main>
 
@@ -105,10 +107,21 @@ const status = document.getElementById('status');
 const result = document.getElementById('result');
 const format = document.getElementById('format');
 
+const params = new URLSearchParams(location.search);
+const requestedMode = params.get('mode');
+
+const integrated =
+  params.get('source') === 'quilly-test' &&
+  ['machine', 'piece'].includes(requestedMode);
+
+const QUILLY_TEST =
+  'https://script.google.com/macros/s/AKfycbw-p1QFverzTZ5EgwufrvvTa7vb40osxHw1QwX_rOKv/dev';
+
 let stream = null;
 let detector = null;
 let running = false;
 let generation = 0;
+let activeMode = null;
 
 function message(text, type = '') {
   status.textContent = text;
@@ -128,8 +141,26 @@ function stopCamera() {
   video.srcObject = null;
 }
 
+function returnToQuilly(code = null, detectedFormat = '') {
+  stopCamera();
+
+  const url = new URL(QUILLY_TEST);
+  url.searchParams.set('page', 'scan');
+
+  if (code !== null) {
+    url.searchParams.set('scanMode', activeMode);
+    url.searchParams.set('scanCode', code);
+    url.searchParams.set('scanFormat', detectedFormat);
+    url.searchParams.set('scanSource', 'camera');
+  }
+
+  location.replace(url.toString());
+}
+
 async function startCamera(mode) {
   stopCamera();
+
+  activeMode = mode;
   const current = generation;
 
   result.textContent = 'En attente...';
@@ -151,6 +182,8 @@ async function startCamera(mode) {
 
     const supported =
       await BarcodeDetector.getSupportedFormats();
+
+    if (current !== generation) return;
 
     const wanted = mode === 'machine'
       ? ['qr_code']
@@ -199,8 +232,14 @@ async function startCamera(mode) {
 
   } catch (e) {
     if (current !== generation) return;
+
     stopCamera();
-    message(e.name + ' : ' + e.message, 'error');
+
+    message(
+      e.name + ' : ' + e.message +
+      ' — Vous pouvez réessayer.',
+      'error'
+    );
   }
 }
 
@@ -213,25 +252,43 @@ async function scanLoop(current) {
 
       if (!running || current !== generation) return;
 
-      if (codes.length > 0) {
-        const code = codes[0];
+      const code = codes.find(c =>
+        typeof c.rawValue === 'string' &&
+        c.rawValue.length > 0 &&
+        c.rawValue.length <= 250 &&
+        !/[\x00-\x1F\x7F]/.test(c.rawValue) &&
+        (
+          activeMode !== 'machine' ||
+          !integrated ||
+          /^QMC-[0-9A-F]{12}$/.test(c.rawValue)
+        )
+      );
 
+      if (code) {
         result.textContent = code.rawValue;
         result.className = 'success';
         format.textContent = 'Format : ' + code.format;
 
         stopCamera();
+
         message('Code reconnu avec succès !', 'success');
 
         if (navigator.vibrate) {
           navigator.vibrate(150);
         }
 
+        if (integrated) {
+          message('Code reconnu — Retour à QUILLY V2.', 'success');
+          returnToQuilly(code.rawValue, code.format);
+        }
+
         return;
       }
     }
+
   } catch (e) {
     if (current !== generation) return;
+
     stopCamera();
     message('Erreur de lecture : ' + e.message, 'error');
     return;
@@ -251,7 +308,27 @@ document.getElementById('stop').onclick = () => {
   message('Caméra arrêtée.');
 };
 
+document.getElementById('back').onclick =
+  () => returnToQuilly();
+
 window.addEventListener('pagehide', stopCamera);
+
+if (integrated) {
+  document.getElementById('subtitle').textContent =
+    requestedMode === 'machine'
+      ? 'Scanner une machine — TEST'
+      : 'Scanner une pièce — TEST';
+
+  document.getElementById('machine').hidden =
+    requestedMode !== 'machine';
+
+  document.getElementById('piece').hidden =
+    requestedMode !== 'piece';
+
+  document.getElementById('back').hidden = false;
+
+  startCamera(requestedMode);
+}
 </script>
 
 </body>
