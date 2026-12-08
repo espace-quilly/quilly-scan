@@ -1,0 +1,258 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QUILLY V2 - SCAN TEST</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #eef3f8;
+  color: #123448;
+}
+header {
+  background: #123448;
+  color: white;
+  padding: 20px;
+}
+h1 { margin: 0 0 8px; font-size: 23px; }
+main {
+  max-width: 600px;
+  margin: auto;
+  padding: 15px;
+}
+section {
+  background: white;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 15px;
+}
+button {
+  width: 100%;
+  padding: 16px;
+  margin: 6px 0;
+  border: 0;
+  border-radius: 8px;
+  background: #087e96;
+  color: white;
+  font-size: 17px;
+  font-weight: bold;
+  cursor: pointer;
+}
+button:disabled { opacity: .5; }
+.stop { background: #64748b; }
+video {
+  width: 100%;
+  max-height: 55vh;
+  background: #111;
+  border-radius: 10px;
+  object-fit: contain;
+}
+#status, #result {
+  padding: 15px;
+  border-radius: 8px;
+  background: #e8eef5;
+  overflow-wrap: anywhere;
+}
+#result {
+  font-size: 22px;
+  font-weight: bold;
+}
+.success {
+  background: #dcfce7 !important;
+  color: #166534;
+}
+.error {
+  background: #fee2e2 !important;
+  color: #991b1b;
+}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>QUILLY V2 — SCAN</h1>
+  Lecteur caméra indépendant — TEST
+</header>
+
+<main>
+<section>
+  <button id="machine">Scanner une machine</button>
+  <button id="piece">Scanner une pièce</button>
+  <video id="video" autoplay playsinline muted></video>
+  <button id="stop" class="stop">Arrêter la caméra</button>
+  <p id="status">Sélectionner un mode de lecture.</p>
+</section>
+
+<section>
+  <h2>Code détecté</h2>
+  <div id="result">En attente...</div>
+  <p id="format"></p>
+</section>
+
+<section>
+  Test indépendant : aucune donnée de stock
+  ou de machine n'est modifiée.
+</section>
+</main>
+
+<script>
+const video = document.getElementById('video');
+const status = document.getElementById('status');
+const result = document.getElementById('result');
+const format = document.getElementById('format');
+
+let stream = null;
+let detector = null;
+let running = false;
+let generation = 0;
+
+function message(text, type = '') {
+  status.textContent = text;
+  status.className = type;
+}
+
+function stopCamera() {
+  generation++;
+  running = false;
+
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+
+  video.pause();
+  video.srcObject = null;
+}
+
+async function startCamera(mode) {
+  stopCamera();
+  const current = generation;
+
+  result.textContent = 'En attente...';
+  result.className = '';
+  format.textContent = '';
+
+  try {
+    if (!window.isSecureContext) {
+      throw new Error('Connexion HTTPS obligatoire.');
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Caméra non disponible.');
+    }
+
+    if (!('BarcodeDetector' in window)) {
+      throw new Error('Lecteur natif non compatible.');
+    }
+
+    const supported =
+      await BarcodeDetector.getSupportedFormats();
+
+    const wanted = mode === 'machine'
+      ? ['qr_code']
+      : ['code_128', 'code_39', 'code_93',
+         'ean_13', 'ean_8', 'upc_a', 'upc_e',
+         'itf', 'data_matrix', 'qr_code',
+         'codabar'];
+
+    const formats = wanted.filter(
+      f => supported.includes(f)
+    );
+
+    if (!formats.length) {
+      throw new Error('Aucun format compatible.');
+    }
+
+    detector = new BarcodeDetector({formats});
+
+    message('Ouverture de la caméra...');
+
+    const camera =
+      await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: {ideal: 'environment'},
+          width: {ideal: 1280},
+          height: {ideal: 720}
+        },
+        audio: false
+      });
+
+    if (current !== generation) {
+      camera.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    stream = camera;
+    video.srcObject = stream;
+    await video.play();
+
+    if (current !== generation) return;
+
+    running = true;
+    message('Caméra active : présentez le code.');
+
+    scanLoop(current);
+
+  } catch (e) {
+    if (current !== generation) return;
+    stopCamera();
+    message(e.name + ' : ' + e.message, 'error');
+  }
+}
+
+async function scanLoop(current) {
+  if (!running || current !== generation) return;
+
+  try {
+    if (video.readyState >= 2) {
+      const codes = await detector.detect(video);
+
+      if (!running || current !== generation) return;
+
+      if (codes.length > 0) {
+        const code = codes[0];
+
+        result.textContent = code.rawValue;
+        result.className = 'success';
+        format.textContent = 'Format : ' + code.format;
+
+        stopCamera();
+        message('Code reconnu avec succès !', 'success');
+
+        if (navigator.vibrate) {
+          navigator.vibrate(150);
+        }
+
+        return;
+      }
+    }
+  } catch (e) {
+    if (current !== generation) return;
+    stopCamera();
+    message('Erreur de lecture : ' + e.message, 'error');
+    return;
+  }
+
+  setTimeout(() => scanLoop(current), 120);
+}
+
+document.getElementById('machine').onclick =
+  () => startCamera('machine');
+
+document.getElementById('piece').onclick =
+  () => startCamera('piece');
+
+document.getElementById('stop').onclick = () => {
+  stopCamera();
+  message('Caméra arrêtée.');
+};
+
+window.addEventListener('pagehide', stopCamera);
+</script>
+
+</body>
+</html>
